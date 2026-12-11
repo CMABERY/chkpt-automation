@@ -1,0 +1,31 @@
+#!/bin/sh
+PATH="$HOME/.local/bin:$PATH"
+# Tripwire 1: no saving straight onto main (a brand-new repo's first save is allowed).
+case "$(git branch --show-current)" in
+  main|master)
+    if git rev-parse -q --verify HEAD >/dev/null; then
+      echo "BLOCKED: you are on main. Make a branch first: git switch -c feat/some-name" >&2
+      exit 1
+    fi ;;
+esac
+# Tripwire 2: no private files by name, even when force-added (deleting one is still allowed).
+blocked=$(git -c core.quotePath=false diff --cached --name-only --diff-filter=ACMR | while IFS= read -r f; do
+  case "${f##*/}" in
+    .env.example) ;;
+    .env|.env.*|session.jsonl|*.omp.tar|chkpt*.tar|checkpoint.tar) printf '%s\n' "$f" ;;
+  esac
+done)
+if [ -n "$blocked" ]; then
+  echo "BLOCKED: private files must not be saved into the repo:" >&2
+  echo "$blocked" >&2
+  exit 1
+fi
+# Tripwire 3: no secrets. Fails closed if the scanner is missing.
+if ! command -v gitleaks >/dev/null 2>&1; then
+  echo "BLOCKED: gitleaks is not installed, so this save cannot be checked for secrets." >&2
+  exit 1
+fi
+gitleaks git --pre-commit --staged --redact --verbose --no-banner || {
+  echo "BLOCKED: that looks like a secret. Remove it (and rotate the key if it is real), then save again." >&2
+  exit 1
+}
